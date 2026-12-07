@@ -1,30 +1,23 @@
-"""Submit one real HTTP job, poll feedback and save the PDF."""
+"""Run three asynchronous HTTP jobs and save the resulting PDFs."""
 
 import argparse
-import base64
+import asyncio
 import configparser
-import json
-import time
 from pathlib import Path
 
 from ean8_service.client import ApiClient
 
 
-def wait_result(client, message, timeout=60):
-    """Poll a job with a deadline and return successful PDF bytes."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        feedback = client.get_feedback_collect(message)
-        if len(feedback):
-            item = feedback[0]
-            if item.findtext("status") != "succeeded":
-                raise RuntimeError(item.findtext("failure"))
-            result = base64.b64decode(item.findtext("result") or "")
-            if not result.startswith(b"%PDF-"):
-                raise RuntimeError("No PDF: disable test_mode in config")
-            return result
-        time.sleep(0.1)
-    raise TimeoutError("The generation task did not finish")
+async def demonstrate(client, account):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    output = Path("output/pdf")
+    output.mkdir(parents=True, exist_ok=True)
+    for name in ("01_single", "02_complete", "03_leading_zero"):
+        argument = (examples / f"{name}.json").read_text(encoding="utf-8")
+        result = await asyncio.wait_for(client.run_task(account, argument), 60)
+        destination = output / f"api-{name}.pdf"
+        destination.write_bytes(result)
+        print(f"{name}: {destination} ({len(result)} bytes)")
 
 
 def main():
@@ -49,14 +42,7 @@ def main():
         options["username"], options["password"],
     )
     account = client.post_account_submit("127.0.0.1").findtext("uid")
-    message = client.post_message_submit(
-        account, json.dumps({"codes": ["1234567", "96385074"]}),
-    ).findtext("uid")
-    result = wait_result(client, message)
-    output = Path("output/pdf/api-result.pdf")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(result)
-    print(f"Message {message}: {output} ({len(result)} bytes)")
+    asyncio.run(demonstrate(client, account))
 
 
 if __name__ == "__main__":

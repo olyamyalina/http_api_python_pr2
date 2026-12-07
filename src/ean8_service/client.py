@@ -1,4 +1,5 @@
 import base64
+import asyncio
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as et
@@ -47,6 +48,26 @@ class ApiClient:
         return self._call("POST", "message-submit", {
             "account": account, "argument": argument,
         })
+
+    async def run_task(self, account, argument):
+        message = await asyncio.to_thread(
+            self.post_message_submit, account, argument
+        )
+        uid = message.findtext("uid")
+        while True:
+            feedback = await asyncio.to_thread(
+                self.get_feedback_collect, uid, wait=5
+            )
+            if len(feedback):
+                break
+        item = feedback[0]
+        if item.findtext("status") != "succeeded":
+            raise RuntimeError(item.findtext("failure"))
+
+        pdf = base64.b64decode(item.findtext("result") or "")
+        if not pdf.startswith(b"%PDF-"):
+            raise ValueError("В ответе нет PDF")
+        return pdf
 
     def get_message_collect(self, account, **filters):
         return self._call("GET", f"message-collect/{account}", filters)

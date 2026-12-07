@@ -5,6 +5,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import time
 
 from bottle import Bottle, request, response
 
@@ -14,6 +15,8 @@ from .xmlio import parse, serialize
 INTEGER_FIELDS = {"timestamp", "account", "completed", "uid", "message"}
 MAX_BODY = 65536
 MIN_INTEGER_VALUE = 0
+MAX_WAIT_SECONDS = 20
+MIN_WAIT_SECONDS = 0
 
 
 def authorized(username, password):
@@ -89,6 +92,21 @@ def create_app(store, username, password):
     return app
 
 
+def wait_for_feedback(store, message, fields, wait_seconds):
+    deadline = time.monotonic() + wait_seconds
+
+    while True:
+        rows = store.collect("feedback", message=message, **fields)
+        if rows:
+            return rows
+
+        remaining = deadline - time.monotonic()
+        if remaining <= MIN_WAIT_SECONDS:
+            return []
+
+        time.sleep(min(0.1, remaining))
+
+
 def register_accounts(app, store):
     @app.post("/core/api/account-submit")
     def post_account_submit():
@@ -138,8 +156,11 @@ def register_messages(app, store):
 def register_feedback(app, store):
     @app.get("/core/api/feedback-collect/<message:int>")
     def get_feedback_collect(message):
-        fields = query_fields({"status", "timestamp"})
-        return store.collect("feedback", message=message, **fields)
+        fields = query_fields({"status", "timestamp", "wait"})
+        wait_seconds = int(fields.pop("wait", 0))
+        if not MIN_WAIT_SECONDS <= wait_seconds <= MAX_WAIT_SECONDS:
+            raise ValueError("wait must be between 0 and 20 seconds")
+        return wait_for_feedback(store, message, fields, wait_seconds)
 
     @app.get("/core/api/feedback-inspect")
     def get_feedback_inspect():
