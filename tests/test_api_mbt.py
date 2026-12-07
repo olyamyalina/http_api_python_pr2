@@ -2,8 +2,6 @@ import base64
 import json
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from xml.etree import ElementTree as et
@@ -80,14 +78,11 @@ class AppModel(RuleBasedStateMachine):
         self.accounts = {}
         self.messages = {}
         self.feedback = {}
-        self.pool = ThreadPoolExecutor(max_workers=2)
 
     @initialize(test_mode=st.booleans())
     def start(self, test_mode):
         self.test_mode = test_mode
-        process = partial(process_message, self.store, test_mode=test_mode)
-        submit = partial(self.pool.submit, process)
-        self.app = TestApp(create_app(self.store, submit, "user", "pass"))
+        self.app = TestApp(create_app(self.store, "user", "pass"))
         self.client = ApiClient("", "user", "pass", self.transport)
 
     def transport(self, method, path, body, headers):
@@ -116,26 +111,22 @@ class AppModel(RuleBasedStateMachine):
         assert row["account"] == account
         row["completed"] = "1"
         self.messages[row["uid"]] = row
-        items = self.wait_feedback(row["uid"])
+        assert not records(self.client.get_feedback_collect(row["uid"]))
+        process_message(self.store, row, test_mode=self.test_mode)
+        items = records(self.client.get_feedback_collect(row["uid"]))
         assert len(items) == FEEDBACK_PER_JOB
         feedback = items[0]
         assert feedback["status"] == "succeeded"
         assert feedback["failure"] == ""
+        self.check_result(feedback)
+        self.feedback[feedback["uid"]] = feedback
+        return row["uid"]
+
+    def check_result(self, feedback):
         if self.test_mode:
             assert feedback["result"] == ""
         else:
             assert base64.b64decode(feedback["result"]).startswith(b"%PDF-")
-        self.feedback[feedback["uid"]] = feedback
-        return row["uid"]
-
-    def wait_feedback(self, message):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            items = records(self.client.get_feedback_collect(message))
-            if items:
-                return items
-            time.sleep(0.01)
-        raise AssertionError("No feedback before the deadline")
 
     @rule(account=account_ids, ip=IPS, old=st.booleans())
     def modify_account(self, account, ip, old):
@@ -238,12 +229,9 @@ class AppModel(RuleBasedStateMachine):
 
     def teardown(self):
         try:
-            self.pool.shutdown(wait=True)
+            self.store.close()
         finally:
-            try:
-                self.store.close()
-            finally:
-                self.directory.cleanup()
+            self.directory.cleanup()
 
 
 def test_api_model():
@@ -253,3 +241,19 @@ def test_api_model():
             max_examples=40, stateful_step_count=30, deadline=None,
         ),
     )
+
+
+def test_api_record_lifecycle():
+    model = AppModel()
+    try:
+        model.start(test_mode=True)
+        account = model.create_account("127.0.0.1")
+        message = model.create_message(account, "1234567")
+        model.modify_account(account, "::1", old=False)
+        model.modify_message(message, account, ownership=False)
+        model.modify_message(message, account, ownership=True)
+        model.matches_model()
+        for case in BAD_CASES:
+            model.invalid_request(case)
+    finally:
+        model.teardown()

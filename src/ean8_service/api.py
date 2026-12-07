@@ -4,6 +4,7 @@ import functools
 import hmac
 import ipaddress
 import json
+import logging
 
 from bottle import Bottle, request, response
 
@@ -74,11 +75,11 @@ def patch_fields(allowed):
     return fields
 
 
-def create_app(store, submit, username, password):
+def create_app(store, username, password):
     app = Bottle()
     app.install(protect(username, password))
     register_accounts(app, store)
-    register_messages(app, store, submit)
+    register_messages(app, store)
     register_feedback(app, store)
 
     @app.get("/core/api/report-collect")
@@ -107,14 +108,14 @@ def register_accounts(app, store):
         return store.modify("account", uid, patch_fields({"ip", "timestamp"}))
 
 
-def register_messages(app, store, submit):
+def register_messages(app, store):
     @app.post("/core/api/message-submit")
     def post_message_submit():
         fields = query_fields({"account", "argument"}, {"account", "argument"})
         store.inspect("account", fields["account"])
         validate(json.loads(fields["argument"]))
         message = store.create("message", completed=0, **fields)
-        submit(message)
+        logging.info("Заявка №%s сохранена", message["uid"])
         return message
 
     @app.get("/core/api/message-collect/<account:int>")
