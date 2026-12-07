@@ -43,7 +43,13 @@ Copy-Item config.example.ini config.ini
 
 Или запустите `run.bat`: он создаёт окружение, устанавливает зависимости,
 копирует пример конфигурации при её отсутствии и запускает сервер.
-Далее во втором терминале:
+Во втором терминале из корня проекта запустите обработчик:
+
+```powershell
+.\.venv\Scripts\python -m ean8_service.worker
+```
+
+Оставьте сервер и обработчик запущенными. В третьем терминале выполните примеры:
 
 ```powershell
 .\.venv\Scripts\python scripts/demo_examples.py
@@ -51,17 +57,16 @@ Copy-Item config.example.ini config.ini
 ```
 
 `demo_client.py` выполняет реальные HTTP-запросы, ожидает результат
-асинхронной задачи и сохраняет `output/pdf/api-result.pdf`.
+трёх задач через run_task и сохраняет файлы `output/pdf/api-*.pdf`.
 Пять примеров этапа 1 разобраны в [демонстрации](docs/stage1-examples.md).
 
 ## Этап 2: архитектура и схема данных
 
-Bottle принимает запрос, сохраняет Message с `completed=0`, ставит задачу
-в ThreadPoolExecutor и сразу возвращает XML с идентификатором.
-Фоновый поток через `subprocess.run` запускает CLI с временным JSON-файлом.
+Bottle принимает запрос, сохраняет Message с `completed=0` и возвращает XML с идентификатором.
+Отдельный worker выбирает незавершённые заявки из SQLite по порядку и через `subprocess.run` запускает CLI с временным JSON-файлом.
 stdout содержит PDF; stderr и ненулевой код завершения становятся ошибкой.
 После обработки атомарно сохраняются Feedback и `completed=1`.
-Клиент опрашивает `feedback-collect` и декодирует Base64.
+Асинхронный метод клиента `run_task` ждёт Feedback через Long Polling и возвращает байты PDF.
 
 Схема данных соответствует рисунку 15. На этапе 3 записи хранятся
 в SQLite (`data/database.sqlite`) через SQLAlchemy ORM:
@@ -158,8 +163,8 @@ curl.exe -u student:change-me "http://127.0.0.1:8080/core/api/report-collect"
 | username | student | Имя для Basic Auth |
 | password | change-me | Пароль, замените перед внешним доступом |
 | database | data/database.sqlite | Путь относительно конфигурационного файла |
-| test_mode | false | true: обработка без запуска CLI и без PDF |
-| workers | 2 | Число параллельных исполнителей |
+| test_mode | false | Параметр прежнего запуска. Отдельный worker всегда вызывает CLI |
+| interval | 2 | Пауза в секундах при пустой очереди |
 | timeout | 30 | Тайм-аут CLI в секундах |
 
 Исходный код разделён по назначению. Публичные функции и методы имеют
@@ -189,11 +194,13 @@ docstring:
 .\scripts\check.bat
 ```
 
-Скрипт сначала проверяет алгоритм и PDF, затем запускает только Hypothesis
-RuleBasedStateMachine для измерения покрытия HTTP-обработчиков:
+Скрипт проверяет оформление и запускает все тесты с измерением покрытия ветвей
+пакета ean8_service, включая отдельные процессы worker и CLI.
 
 ```powershell
-python -m coverage run --branch --source=ean8_service.api -m pytest tests/test_api_mbt.py -q
+python -m coverage erase
+python -m coverage run -m pytest tests -q
+python -m coverage combine
 python -m coverage report --fail-under=100
 python -m coverage html -d output/coverage
 python -m coverage json -o output/coverage.json
@@ -204,9 +211,8 @@ Feedback и отчёта, проверяет фильтры, авторизац�
 базы SQLite, тестовый режим и реальные subprocess. Запросы выполняются
 API-клиентом; некорректные запросы проверяются напрямую через WSGI-транспорт
 WebTest.
-Ручные запросы и тесты CLI не включаются в отчёт покрытия API.
 HTML-отчёт открывается через `output/coverage/index.html`.
-Полученный результат: 100% операторов и ветвей модуля API.
+Для успешной проверки требуется 100% покрытия всего пакета.
 Подробный [протокол проверки](docs/validation.md) сохранён в репозитории.
 
 Полный набор: `python -m pytest`. Сборка: `python -m pip wheel --no-deps .`.
@@ -230,7 +236,7 @@ git push -u origin master
 
 ### src/ean8_service/api.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `authorized` | Check a UTF-8 Basic credential pair without logging secrets. |
 | `protect` | Wrap every route with authentication and uniform XML errors. |
@@ -257,7 +263,7 @@ git push -u origin master
 
 ### src/ean8_service/barcode.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `normalize` | Append or verify the GS1 modulo-10 check digit. |
 | `validate` | Return normalized codes from a JSON object. |
@@ -265,13 +271,13 @@ git push -u origin master
 
 ### src/ean8_service/cli.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `main` | Run the stage-one command-line converter. |
 
 ### src/ean8_service/client.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `ApiClient.__init__` | Configure the base URL, credentials and optional WSGI adapter. |
 | `ApiClient._http` | Perform a real HTTP request with a bounded connection timeout. |
@@ -290,13 +296,13 @@ git push -u origin master
 
 ### src/ean8_service/server.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `main` | Start one process; resume jobs left pending after an interruption. |
 
 ### src/ean8_service/storage.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `enable_foreign_keys` | Enable SQLite foreign key checks on each connection. |
 | `Store.__init__` | Create the SQLite engine and missing ORM tables. |
@@ -310,21 +316,21 @@ git push -u origin master
 
 ### Обработка фонового задания в src/ean8_service/server.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `process_message` | Save the PDF or failure as feedback for a background job. |
 | `convert` | Launch the CLI with a temporary JSON file and a finite timeout. |
 
 ### src/ean8_service/xmlio.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `serialize` | Encode records, lists, nulls and errors without manual escaping. |
 | `parse` | Parse one flat XML record; reject nested or duplicate elements. |
 
 ### tests/test_api_mbt.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `record` | Convert XML into a plain reference-model record. |
 | `records` | Convert a collection response into reference-model records. |
@@ -345,7 +351,7 @@ git push -u origin master
 
 ### tests/test_barcode.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `test_check_digits` | Compare normalization with independently calculated examples. |
 | `test_invalid_codes` | Reject malformed values and incorrect check digits. |
@@ -354,7 +360,7 @@ git push -u origin master
 
 ### scripts/check_style.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `git` | Inspect this repository without changing global Git configuration. |
 | `repository_errors` | Check required paths and Conventional Commits in local history. |
@@ -369,13 +375,13 @@ git push -u origin master
 
 ### scripts/demo_client.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
-| `wait_result` | Poll a job with a deadline and return successful PDF bytes. |
+| `demonstrate` | Запускает три примера через асинхронный клиент и сохраняет PDF. |
 | `main` | Use credentials from the same configuration as the server. |
 
 ### scripts/demo_examples.py
 
-| ??????? | ?????????? |
+| Функция | Назначение |
 |---|---|
 | `main` | Save raw CLI stdout as PDF and print a readable execution log. |

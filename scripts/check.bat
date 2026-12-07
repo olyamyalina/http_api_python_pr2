@@ -3,9 +3,11 @@ setlocal
 cd /d "%~dp0.."
 .venv\Scripts\python.exe scripts/check_style.py
 if errorlevel 1 exit /b %errorlevel%
-.venv\Scripts\python.exe -m pytest tests/test_barcode.py -q
+.venv\Scripts\python.exe -m coverage erase
 if errorlevel 1 exit /b %errorlevel%
-.venv\Scripts\python.exe -m coverage run --branch --source=ean8_service.api -m pytest tests/test_api_mbt.py -q
+.venv\Scripts\python.exe -m coverage run -m pytest tests -q
+if errorlevel 1 exit /b %errorlevel%
+.venv\Scripts\python.exe -m coverage combine
 if errorlevel 1 exit /b %errorlevel%
 .venv\Scripts\python.exe -m coverage report --fail-under=100
 if errorlevel 1 exit /b %errorlevel%
